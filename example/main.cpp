@@ -1,8 +1,8 @@
-#include <pqrs/thread_wait.hpp>
 #include <csignal>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_event_system_client.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
+#include <pqrs/thread_wait.hpp>
 
 namespace {
 auto global_wait = pqrs::make_thread_wait();
@@ -101,7 +101,6 @@ int main() {
       shutdown->notify();
     });
     shutdown->wait_notice();
-
   }
 
   run_loop_thread->terminate();
