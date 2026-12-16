@@ -1,3 +1,4 @@
+#include <pqrs/thread_wait.hpp>
 #include <csignal>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_event_system_client.hpp>
@@ -29,9 +30,16 @@ int main() {
           // "AppleHIDKeyboardEventDriverV2" // Apple Internal Keyboard / Trackpad
           // "IOHIDEventDriver"
           )) {
-    auto service_monitor = std::make_unique<pqrs::osx::iokit_service_monitor>(dispatcher,
-                                                                              run_loop_thread,
-                                                                              matching_dictionary);
+    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
+                                                                  run_loop_thread,
+                                                                  matching_dictionary);
+    CFRelease(matching_dictionary);
+    if (!service_monitor) {
+      std::cerr << "Failed to create the IOKit service monitor." << std::endl;
+      run_loop_thread->terminate();
+      dispatcher->terminate();
+      return 1;
+    }
 
     const auto on_match = [&client](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id: 0x" << std::hex << registry_entry_id << std::dec << std::endl;
@@ -94,7 +102,6 @@ int main() {
     });
     shutdown->wait_notice();
 
-    CFRelease(matching_dictionary);
   }
 
   run_loop_thread->terminate();
