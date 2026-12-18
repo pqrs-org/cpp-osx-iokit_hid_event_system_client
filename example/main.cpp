@@ -19,9 +19,8 @@ int main() {
   auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(
       time_source,
       pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
-  auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>(
-      pqrs::cf::run_loop_thread::failure_policy::abort,
-      pqrs::osx::autorelease_pool::execute_with_autorelease_pool);
+  pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
+      pqrs::cf::run_loop_thread::failure_policy::abort);
 
   pqrs::osx::iokit_hid_event_system_client client;
 
@@ -31,12 +30,11 @@ int main() {
           // "IOHIDEventDriver"
           )) {
     auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
-                                                                  run_loop_thread,
                                                                   matching_dictionary);
     CFRelease(matching_dictionary);
     if (!service_monitor) {
       std::cerr << "Failed to create the IOKit service monitor." << std::endl;
-      run_loop_thread->terminate();
+      pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
       dispatcher->terminate();
       return 1;
     }
@@ -87,8 +85,14 @@ int main() {
       std::cerr << "error_occurred " << message << " " << kern_return << std::endl;
     };
 
+    const auto on_termination = [&client](auto registry_entry_id) {
+      std::cout << "service_terminated registry_entry_id: 0x" << std::hex << registry_entry_id << std::dec << std::endl;
+      client.reload_service_clients();
+    };
+
     auto subscription = service_monitor->connect({
         .service_matched = on_match,
+        .service_terminated = on_termination,
         .error_occurred = on_error,
     });
 
@@ -103,11 +107,9 @@ int main() {
     shutdown->wait_notice();
   }
 
-  run_loop_thread->terminate();
-  run_loop_thread = nullptr;
-
   dispatcher->terminate();
   dispatcher = nullptr;
+  pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
 
   std::cout << "finished" << std::endl;
 
