@@ -1,17 +1,21 @@
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_event_system_client.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
-#include <pqrs/thread_wait.hpp>
-
-namespace {
-auto global_wait = pqrs::make_thread_wait();
-}
+#include <pthread.h>
 
 int main() {
-  std::signal(SIGINT, [](int) {
-    global_wait->notify();
-  });
+  // Worker threads inherit this mask. Handle SIGINT on the main thread so
+  // shutdown can safely wait for callbacks and release the monitor.
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+    std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
+    return EXIT_FAILURE;
+  }
 
   std::cout << "Type control-c to quit." << std::endl;
 
@@ -24,21 +28,12 @@ int main() {
 
   pqrs::osx::iokit_hid_event_system_client client;
 
+  int wait_error = 0;
   if (auto matching_dictionary = IOServiceNameMatching(
           "AppleUserHIDEventDriver" // Generic devices
           // "AppleHIDKeyboardEventDriverV2" // Apple Internal Keyboard / Trackpad
           // "IOHIDEventDriver"
           )) {
-    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
-                                                                  matching_dictionary);
-    CFRelease(matching_dictionary);
-    if (!service_monitor) {
-      std::cerr << "Failed to create the IOKit service monitor." << std::endl;
-      pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
-      dispatcher->terminate();
-      return 1;
-    }
-
     const auto on_match = [&client](auto&& registry_entry_id, auto&& service_ptr) {
       std::cout << "service_matched registry_entry_id: 0x" << std::hex << registry_entry_id << std::dec << std::endl;
 
@@ -90,21 +85,28 @@ int main() {
       client.reload_service_clients();
     };
 
-    auto subscription = service_monitor->connect({
-        .service_matched = on_match,
-        .service_terminated = on_termination,
-        .error_occurred = on_error,
-    });
+    auto service_monitor = pqrs::osx::iokit_service_monitor::make(dispatcher,
+                                                                  matching_dictionary,
+                                                                  {
+                                                                      .service_matched = on_match,
+                                                                      .service_terminated = on_termination,
+                                                                      .error_occurred = on_error,
+                                                                  });
+    CFRelease(matching_dictionary);
+    if (!service_monitor) {
+      std::cerr << "Failed to create the IOKit service monitor." << std::endl;
+      dispatcher->terminate();
+      pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
+      return 1;
+    }
 
-    service_monitor->async_start();
+    int received_signal = 0;
+    wait_error = sigwait(&signals, &received_signal);
+    if (wait_error != 0) {
+      std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
+    }
 
-    global_wait->wait_notice();
-
-    auto shutdown = pqrs::make_thread_wait();
-    service_monitor->async_shutdown([shutdown] {
-      shutdown->notify();
-    });
-    shutdown->wait_notice();
+    service_monitor.reset();
   }
 
   dispatcher->terminate();
@@ -113,5 +115,5 @@ int main() {
 
   std::cout << "finished" << std::endl;
 
-  return 0;
+  return wait_error == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
